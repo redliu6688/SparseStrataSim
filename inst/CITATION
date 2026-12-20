@@ -1,0 +1,8 @@
+bibentry(
+  bibtype = "Manual",
+  title = "SparseStrataSim: Calendar-Time Simulation for Sparse Strata in Survival Trials",
+  author = person("Honghong", "Liu"),
+  organization = "Daiichi Sankyo, Inc.",
+  address = "Basking Ridge, New Jersey, USA",
+  year = "2026"
+)

@@ -1,0 +1,4 @@
+name,role,levels,prevalence,reference_level,prognostic_hr,predictive_hr
+A,prognostic,0|1,0.70|0.30,0,moderate,
+B,noise,0|1,0.80|0.20,0,,
+D,both,0|1|2,0.50|0.40|0.10,0,1|1.5|2.25,0.60|0.70|0.82

@@ -1,0 +1,46 @@
+---
+title: "SparseStrataSim Quick Start"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{SparseStrataSim Quick Start}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r, include=FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
+```
+
+```{r, eval=FALSE}
+library(SparseStrataSim)
+
+factors <- make_default_factor_set(
+  n_prognostic = 2,
+  binary_names = c("A", "B"),
+  prevalence = c(0.25, 0.30),
+  prognostic_hr = "moderate"
+)
+
+result <- run_sparse_strata_sim(
+  factors = factors,
+  strategies = list(
+    strategy_unstratified(),
+    strategy_full(),
+    strategy_pool_sparse(cutoff = 5)
+  ),
+  n_total = 300,
+  event_targets = c(IA = 90, FA = 180),
+  treatment_hr = 0.70,
+  accrual = make_accrual_model("uniform", duration_months = 18),
+  event_model = make_event_model("weibull", median_months = 8, shape = 1.5),
+  censoring = make_censoring_model(dropout_rate = 0.05, dropout_time_months = 12),
+  n_sim = 20,
+  cores = 1,
+  output = "full"
+)
+
+View(as.data.frame(result$summary))
+View(as.data.frame(result$null_raw))
+```
+
+The summary's `power` column comes from the primary simulation. Its `type1_error` column comes from an automatically generated matched-null simulation with every individual treatment HR set to 1.

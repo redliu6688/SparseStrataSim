@@ -1,0 +1,43 @@
+Package: SparseStrataSim
+Type: Package
+Title: Calendar-Time Simulation for Sparse Strata in Survival Trials
+Version: 0.6.0.9001
+Authors@R: c(
+    person(
+        given = "Honghong",
+        family = "Liu",
+        role = c("aut", "cre"),
+        email = "hliu47@ncsu.edu",
+        comment = c(affiliation = "Biostatistics and Data Management, Daiichi Sankyo, Inc., Basking Ridge, New Jersey, USA")
+    ),
+    person(given = "Daiichi Sankyo, Inc.", role = "cph")
+  )
+Description: Simulates calendar-time, event-driven randomized survival trials
+    with patient enrollment times, latent event times, exponential dropout,
+    administrative censoring, categorical stratification factors, and interim
+    and final event targets. Baseline survival may follow Weibull, exponential,
+    log-normal, or log-logistic distributions and is parameterized by a
+    reference-arm median survival. The package compares full stratification,
+    level collapse, sparse-stratum pooling, factor removal, partial crossing,
+    and unstratified Cox analyses. Every run includes a matched null simulation
+    in which all individual treatment hazard ratios are set to one, allowing
+    type I error to be reported together with power, hazard-ratio estimation,
+    empirical standard error, log-hazard-ratio bias, mean squared error,
+    coverage, effective information, sparse-event burden, fitting diagnostics,
+    trial timing, and optional patient-level data. Optional plotting functions
+    compare methods for a selected metric or display metric trends as the number
+    of planned strata changes.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Depends: R (>= 4.1.0)
+Imports:
+    stats,
+    utils,
+    survival,
+    ggplot2
+Suggests:
+    testthat (>= 3.0.0),
+    knitr,
+    rmarkdown
+Config/testthat/edition: 3
+VignetteBuilder: knitr

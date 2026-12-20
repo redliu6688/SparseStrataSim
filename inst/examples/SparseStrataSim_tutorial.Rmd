@@ -1,0 +1,617 @@
+---
+title: "SparseStrataSim Tutorial"
+author: "Honghong Liu — Biostatistics and Data Management, Daiichi Sankyo, Inc."
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+params:
+  run_main_simulation: false
+  run_strata_comparison: false
+  n_sim_main: 20
+  n_sim_strata: 10
+  cores: 1
+vignette: >
+  %\VignetteIndexEntry{SparseStrataSim Tutorial}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = TRUE,
+  warning = TRUE,
+  collapse = TRUE,
+  comment = "#>"
+)
+
+RUN_MAIN_SIMULATION <- isTRUE(params$run_main_simulation)
+RUN_STRATA_COMPARISON <- isTRUE(params$run_strata_comparison)
+N_SIM_MAIN <- as.integer(params$n_sim_main)
+N_SIM_STRATA <- as.integer(params$n_sim_strata)
+N_CORES <- as.integer(params$cores)
+```
+
+# Purpose
+
+`SparseStrataSim` simulates calendar-time, event-driven randomized survival trials and compares analysis strategies for sparse randomization or analysis strata.
+
+The package supports:
+
+- patient enrollment on the calendar-time scale;
+- event-driven interim and final analyses;
+- Weibull, exponential, log-normal, and log-logistic baseline survival distributions;
+- exponential dropout specified by a cumulative dropout probability and a time point;
+- binary and multi-level prognostic, predictive, combined, and noise factors;
+- unstratified, full-stratified, level-collapse, sparse-pooling, factor-removal, and partial-crossing analyses;
+- power, matched-null type I error, treatment-effect estimation, information, sparse-strata diagnostics, and fitting diagnostics;
+- optional patient-level and replicate-level output;
+- optional plots comparing methods for one metric or across different numbers of planned strata.
+
+A call to `run_sparse_strata_sim()` runs two simulations:
+
+1. a **primary simulation** using the treatment effect supplied by the user;
+2. a **matched-null simulation** using the same design but setting every individual treatment HR to 1.
+
+The matched-null simulation is used to populate `type1_error` for every strategy and analysis look. This includes designs with predictive factors: prognostic effects are retained, but all treatment-effect modifiers are removed under the matched null.
+
+# Installation
+
+Install the source package from its local path:
+
+```{r installation, eval=FALSE}
+install.packages(
+  ".",
+  repos = NULL,
+  type = "source"
+)
+```
+
+Start a new R session and load the package:
+
+```{r load-package}
+library(SparseStrataSim)
+```
+
+Confirm that the current function contains the calendar-time inputs:
+
+```{r inspect-interface}
+args(SparseStrataSim::run_sparse_strata_sim)
+```
+
+The displayed arguments should include `accrual`, `event_model`, `censoring`, and `patient_output`.
+
+# Define stratification factors
+
+## A custom three-level prognostic factor
+
+```{r define-D}
+D <- make_factor(
+  name = "D",
+  prevalence = c(`0` = 0.50, `1` = 0.40, `2` = 0.10),
+  role = "prognostic",
+  reference_level = "0",
+  prognostic_hr = c(`1` = 1.50, `2` = 2.25)
+)
+
+D
+```
+
+The reference level is `D=0`. Its prognostic HR is therefore 1. The other level-specific prognostic HRs are interpreted relative to `D=0`.
+
+## Binary factors plus the custom factor
+
+```{r define-factor-set}
+factors <- make_default_factor_set(
+  n_prognostic = 1,
+  n_noise = 1,
+  binary_names = c("A", "B"),
+  prevalence = c(0.25, 0.30),
+  prognostic_hr = "moderate",
+  custom_factors = list(D)
+)
+
+count_planned_strata(factors)
+factors
+```
+
+This design has
+
+\[
+2\times 2\times 3=12
+\]
+
+planned randomization strata.
+
+`make_default_factor_set()` assigns binary-factor roles in this order:
+
+1. prognostic;
+2. predictive;
+3. both prognostic and predictive;
+4. noise.
+
+Here, `A` is prognostic and `B` is noise.
+
+## Factor roles
+
+The supported roles are:
+
+- `"prognostic"`: affects the baseline event hazard but not treatment HR;
+- `"predictive"`: modifies treatment HR but not baseline event hazard;
+- `"both"`: has both prognostic and predictive effects;
+- `"noise"`: has neither effect.
+
+For a multi-level prognostic factor, a scalar HR assigns that HR to every non-reference level. Use a named vector when levels should have different effects.
+
+# Define analysis strategies
+
+```{r define-strategies}
+strategies <- list(
+  strategy_unstratified(),
+  strategy_full(),
+
+  strategy_collapse(
+    factor = "D",
+    groups = list(
+      D0 = "0",
+      D12 = c("1", "2")
+    )
+  ),
+
+  strategy_pool_sparse(cutoff = 5),
+
+  strategy_remove_order(
+    order = c("A", "D", "B"),
+    cutoff = 5
+  ),
+
+  strategy_partial_cross(
+    factor = "D",
+    rare_levels = "2"
+  )
+)
+
+strategies
+```
+
+The strategies are:
+
+- **Unstratified:** one analysis stratum;
+- **Full:** all planned factor combinations;
+- **Level collapse:** combines specified levels before fitting the stratified Cox model;
+- **Sparse pooling:** pools observed full-combination strata with fewer than the selected event cutoff;
+- **Factor removal:** removes factors in a pre-specified order until no analysis stratum is sparse;
+- **Partial crossing:** places selected rare levels in separate strata while crossing the common levels with the remaining factors.
+
+A default strategy set can also be generated:
+
+```{r default-strategies, eval=FALSE}
+strategies <- default_sparse_strata_strategies(
+  factors,
+  small_event_cutoff = 5,
+  remove_seed = 20260728
+)
+```
+
+# Define calendar-time trial models
+
+## Enrollment
+
+```{r accrual-model}
+accrual_model <- make_accrual_model(
+  distribution = "uniform",
+  duration_months = 18
+)
+
+accrual_model
+```
+
+Uniform accrual draws patient enrollment times between trial months 0 and 18. The package also supports Poisson, piecewise monthly-rate, and custom enrollment schedules.
+
+## Baseline survival
+
+```{r event-model}
+event_model <- make_event_model(
+  distribution = "weibull",
+  median_months = 8,
+  shape = 1.5
+)
+
+event_model
+```
+
+`median_months = 8` is the control-arm median survival for a patient at the reference level of every factor. The package converts this median to the distribution-specific parameters internally.
+
+Supported event-time distributions are:
+
+```{r event-model-options, eval=FALSE}
+make_event_model("weibull",    median_months = 8, shape = 1.5)
+make_event_model("exponential", median_months = 8)
+make_event_model("lognormal",   median_months = 8, sdlog = 0.8)
+make_event_model("loglogistic", median_months = 8, shape = 1.5)
+```
+
+## Exponential dropout
+
+```{r censoring-model}
+censoring_model <- make_censoring_model(
+  dropout_rate = 0.05,
+  dropout_time_months = 12,
+  max_followup_months = Inf
+)
+
+censoring_model
+```
+
+The two dropout inputs mean that the cumulative probability of random dropout by 12 months after enrollment is 5%. The exponential dropout hazard is calculated as
+
+\[
+\lambda_D=-\frac{\log(1-0.05)}{12}.
+\]
+
+Use `dropout_rate = 0` for no random dropout. `max_followup_months` adds an optional patient-level maximum follow-up limit; administrative censoring at each analysis cutoff is handled automatically.
+
+# Run the simulation
+
+The tutorial does not run the simulation while knitting unless `run_main_simulation` is set to `true`. A pilot run should use a small `n_sim`; final operating-characteristic estimates require many more replicates.
+
+```{r run-main-simulation, eval=RUN_MAIN_SIMULATION}
+result <- run_sparse_strata_sim(
+  factors = factors,
+  strategies = strategies,
+
+  n_total = 300,
+  event_targets = c(
+    IA = 90,
+    FA = 180
+  ),
+
+  treatment_hr = 0.70,
+  accrual = accrual_model,
+  event_model = event_model,
+  censoring = censoring_model,
+
+  block_size = 4,
+  one_sided_alpha = 0.025,
+  small_event_cutoff = 5,
+
+  n_sim = N_SIM_MAIN,
+  cores = N_CORES,
+  seed = 20260728,
+
+  patient_output = "example",
+  output = "full",
+  verbose = TRUE
+)
+
+result
+```
+
+With `n_sim = 20`, the package runs:
+
+- 20 primary replicates using the requested treatment effect;
+- 20 matched-null replicates with every individual treatment HR set to 1.
+
+The matched-null calculation approximately doubles the simulation work relative to a primary-only run.
+
+# Summary output
+
+## Main summary
+
+```{r main-summary, eval=RUN_MAIN_SIMULATION}
+summary_table <- as.data.frame(result$summary)
+
+if (interactive()) {
+  View(summary_table)
+}
+
+knitr::kable(
+  summary_table,
+  digits = 4,
+  caption = "Sparse-strata simulation summary"
+)
+```
+
+The principal columns are:
+
+| Column | Definition |
+|---|---|
+| `power` | Rejection probability in the primary simulation; `NA` when the primary design itself is a common-HR null |
+| `type1_error` | Rejection probability from the matched-null simulation with every individual treatment HR set to 1 |
+| `mean_hr` | Mean estimated treatment HR in the primary simulation |
+| `empirical_se` | Empirical SD of the estimated log-HR |
+| `mean_model_based_se` | Mean Cox-model standard error |
+| `loghr_bias` | Mean estimated log-HR minus the reference log-HR when a single reference HR exists |
+| `absolute_loghr_bias` | Absolute value of `loghr_bias` |
+| `loghr_mse` | Mean squared error of estimated log-HR when a single reference HR exists |
+| `coverage` | Coverage of the 95% confidence interval for the reference log-HR |
+| `effective_information_ratio` | Effective information retained, \(D_{\mathrm{eff}}/D\) |
+| `information_loss_ratio` | \(1-D_{\mathrm{eff}}/D\) |
+| `sparse_event_share` | Share of total events occurring in sparse analysis strata |
+| `one_arm_event_strata_proportion` | Proportion of event-containing analysis strata with events from only one arm |
+| `warning_rate` | Cox-model warning rate |
+| `stable_fit_rate` | Proportion of finite, warning-free, non-extreme fits |
+
+`type1_error` is populated in every summary row, including when the primary treatment HR is 0.70 and including designs with predictive factors.
+
+The summary also contains:
+
+- `n_reps`: number of primary replicates;
+- `n_null_reps`: number of matched-null replicates;
+- event-support and trial-timing fields;
+- shift from the full-stratified mean log-HR.
+
+## Full summary and analysis timing
+
+```{r full-and-timing-summary, eval=RUN_MAIN_SIMULATION}
+full_summary <- as.data.frame(result$summary_full)
+look_summary <- as.data.frame(result$look_summary)
+
+if (interactive()) {
+  View(full_summary)
+  View(look_summary)
+}
+
+knitr::kable(look_summary, digits = 3, caption = "Calendar-time analysis summary")
+```
+
+`look_summary` reports the simulated calendar time of each event-driven analysis, enrollment completion, numbers enrolled, follow-up, event proportions, and censoring proportions. These timing summaries describe the primary simulation.
+
+# Primary and matched-null replicate-level data
+
+When `output = "full"`:
+
+```{r raw-output, eval=RUN_MAIN_SIMULATION}
+primary_raw <- as.data.frame(result$raw)
+matched_null_raw <- as.data.frame(result$null_raw)
+
+if (interactive()) {
+  View(primary_raw)
+  View(matched_null_raw)
+}
+
+head(primary_raw)
+head(matched_null_raw)
+```
+
+`result$raw` contains the primary simulation. `result$null_raw` contains the matched-null simulation. The latter has:
+
+```text
+simulation_type = "matched_null"
+beta_ref = 0
+hr_ref = 1
+```
+
+and is the source of the summary's `type1_error` column.
+
+A direct check is:
+
+```{r verify-type1, eval=RUN_MAIN_SIMULATION}
+null_check <- aggregate(
+  reject ~ look + strategy,
+  data = result$null_raw,
+  FUN = mean
+)
+
+names(null_check)[3] <- "type1_error_from_null_raw"
+merge(
+  result$summary_full[, c("look", "strategy", "type1_error")],
+  null_check,
+  by = c("look", "strategy")
+)
+```
+
+# Patient-level data
+
+`patient_output` controls which primary replicates retain patient-level data:
+
+```{r patient-output-options, eval=FALSE}
+patient_output = "none"      # save none
+patient_output = "example"   # save replicate 1
+patient_output = c(1, 10)    # save selected replicates
+patient_output = "all"       # save every primary replicate
+```
+
+Matched-null patient data are not retained because their purpose is to estimate type I error.
+
+```{r patient-data, eval=RUN_MAIN_SIMULATION}
+patient_table <- as.data.frame(result$patient_data)
+
+if (interactive()) {
+  View(patient_table)
+}
+
+head(patient_table)
+```
+
+Important patient-level variables include:
+
+- `enroll_time`;
+- `latent_event_time`;
+- `dropout_time`;
+- `calendar_event_time`;
+- `analysis_cutoff_months`;
+- `included_at_look`;
+- `observed_followup_time`;
+- `observed_status`;
+- `censor_reason_at_look`.
+
+Verify that the saved example replicate reaches the requested FA event target:
+
+```{r verify-event-target, eval=RUN_MAIN_SIMULATION}
+with(
+  subset(patient_table, rep_id == 1 & look == "FA"),
+  sum(observed_status, na.rm = TRUE)
+)
+```
+
+# Plot one metric across methods
+
+Plots are produced only when explicitly requested.
+
+```{r metric-catalog}
+available_result_metrics()
+```
+
+```{r strategy-plots, eval=RUN_MAIN_SIMULATION, fig.width=8, fig.height=5}
+plot_strategy_metric(
+  result,
+  metric = "power",
+  look = "FA",
+  plot_type = "bar"
+)
+
+plot_strategy_metric(
+  result,
+  metric = "type1_error",
+  look = "FA",
+  plot_type = "bar"
+)
+
+plot_strategy_metric(
+  result,
+  metric = "effective_information_ratio",
+  look = "FA",
+  plot_type = "point"
+)
+```
+
+Other useful metrics include:
+
+```{r other-plots, eval=FALSE}
+plot_strategy_metric(result, "absolute_loghr_bias", look = "FA")
+plot_strategy_metric(result, "loghr_mse", look = "FA")
+plot_strategy_metric(result, "coverage", look = "FA")
+plot_strategy_metric(result, "sparse_event_share", look = "FA")
+plot_strategy_metric(result, "warning_rate", look = "FA")
+```
+
+# Compare metrics as planned strata increase
+
+The next example creates designs with 16, 32, and 64 planned strata. It is disabled by default because each design runs both primary and matched-null replicates.
+
+```{r strata-helper}
+make_binary_prognostic_design <- function(k) {
+  make_default_factor_set(
+    n_prognostic = k,
+    binary_names = paste0("X", seq_len(k)),
+    prevalence = rep(0.30, k),
+    prognostic_hr = "moderate"
+  )
+}
+```
+
+```{r run-strata-comparison, eval=RUN_STRATA_COMPARISON}
+strata_counts <- c(16, 32, 64)
+k_values <- log2(strata_counts)
+
+results_by_strata <- lapply(k_values, function(k) {
+  design_factors <- make_binary_prognostic_design(k)
+  design_strategies <- list(
+    strategy_unstratified(),
+    strategy_full(),
+    strategy_pool_sparse(cutoff = 5),
+    strategy_remove_order(cutoff = 5, seed = 20260728)
+  )
+
+  run_sparse_strata_sim(
+    factors = design_factors,
+    strategies = design_strategies,
+    n_total = 300,
+    event_targets = c(IA = 90, FA = 180),
+    treatment_hr = 0.70,
+    accrual = accrual_model,
+    event_model = event_model,
+    censoring = censoring_model,
+    n_sim = N_SIM_STRATA,
+    cores = N_CORES,
+    patient_output = "none",
+    output = "simple",
+    verbose = FALSE
+  )
+})
+
+names(results_by_strata) <- paste0("strata_", strata_counts)
+```
+
+```{r plot-strata-comparison, eval=RUN_STRATA_COMPARISON, fig.width=9, fig.height=5.5}
+plot_metric_by_strata(
+  results_by_strata,
+  metric = "power",
+  look = "FA"
+)
+
+plot_metric_by_strata(
+  results_by_strata,
+  metric = "type1_error",
+  look = "FA"
+)
+
+plot_metric_by_strata(
+  results_by_strata,
+  metric = "effective_information_ratio",
+  look = "FA"
+)
+
+plot_metric_by_strata(
+  results_by_strata,
+  metric = "loghr_mse",
+  look = "FA"
+)
+```
+
+Each method is displayed using a different color and line type. The x-axis is the number of planned strata.
+
+# Export results
+
+```{r export-results, eval=RUN_MAIN_SIMULATION}
+written_files <- write_sparse_strata_results(
+  result,
+  out_dir = "SparseStrataSim_results",
+  prefix = "sparse_strata_demo"
+)
+
+written_files
+```
+
+With `output = "full"`, the exported files include:
+
+- simple summary CSV;
+- full summary CSV;
+- look-timing summary CSV;
+- primary raw-analysis CSV;
+- matched-null raw-analysis CSV;
+- raw primary look-timing CSV;
+- patient-level CSV and RDS when retained;
+- settings, factors, and strategies as an RDS file.
+
+# Simulation-size guidance
+
+Small values such as `n_sim = 2` or `20` are useful only for checking that the code runs and that outputs have the expected structure.
+
+For a binomial operating characteristic \(\widehat p\), the Monte Carlo standard error is approximately
+
+\[
+\sqrt{\frac{p(1-p)}{R}}.
+\]
+
+At a true type I error of 0.025:
+
+- with 1,000 matched-null replicates, the Monte Carlo SE is about 0.0049;
+- with 10,000 matched-null replicates, it is about 0.0016.
+
+Use a simulation size appropriate for the precision required. Remember that `n_sim = R` now represents `R` primary replicates plus `R` matched-null replicates.
+
+# Practical workflow
+
+1. Define factor roles, prevalences, and effects.
+2. Define analysis strategies before simulation.
+3. Specify accrual, reference-arm median survival, event distribution, and dropout probability/time.
+4. Run a small smoke test with `n_sim = 2` and `cores = 1`.
+5. Inspect `result$summary`, `result$look_summary`, and any retained patient data.
+6. Verify that `type1_error` agrees with rejection rates in `result$null_raw`.
+7. Increase `n_sim` for the required Monte Carlo precision.
+8. Compare power, type I error, bias, MSE, information, sparse-event burden, and fitting stability together.
+9. Export the final tabular outputs and save only the plots needed for the analysis.
